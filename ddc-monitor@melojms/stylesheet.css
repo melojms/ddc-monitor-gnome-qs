@@ -1,0 +1,7 @@
+/* Names the slider, so it cannot be mistaken for the laptop's own
+ * brightness slider next to it. */
+.ddc-monitor-label {
+  padding: 0 8px 0 2px;
+  min-width: 5.5em;
+  max-width: 14em;
+}

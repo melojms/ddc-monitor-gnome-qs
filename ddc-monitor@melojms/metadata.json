@@ -1,0 +1,9 @@
+{
+  "uuid": "ddc-monitor@melojms",
+  "name": "DDC Monitor",
+  "description": "Quick Settings brightness and contrast sliders and an input-source chooser for external monitors, over DDC/CI with ddcutil.",
+  "shell-version": ["46", "47", "48"],
+  "url": "https://github.com/melojms/ddc-monitor-gnome-qs",
+  "session-modes": ["user"],
+  "version": 1
+}
