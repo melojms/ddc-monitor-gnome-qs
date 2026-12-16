@@ -141,6 +141,7 @@ class MonitorControls {
   constructor(ddc, display, caps, { labelled, contrastIcon }) {
     this._ddc = ddc;
     this._bus = display.bus;
+    this._lgPrivateInput = display.mfg === "GSM" && caps.lgInput;
     this._readbackId = 0;
 
     const suffix = labelled ? ` · ${display.model}` : "";
@@ -236,7 +237,9 @@ class MonitorControls {
   async _selectInput(code) {
     this._input.setCurrent(code);
     try {
-      await this._ddc.set(this._bus, Vcp.INPUT, code);
+      await this._ddc.setInput(this._bus, code, {
+        lgPrivate: this._lgPrivateInput,
+      });
     } catch (error) {
       logError(error);
     }

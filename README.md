@@ -62,6 +62,9 @@ journalctl --user -f -o cat /usr/bin/gnome-shell | grep ddc-monitor
 
 ## Known quirks
 
-Some LG models ignore the standard input-source code `0x60` and only accept
-`ddcutil setvcp xF4 <value> --i2c-source-addr=0x50`. This extension only uses
-`0x60`. Brightness and contrast are unaffected either way.
+Some LG models ignore the standard input-source code `0x60` and only switch
+inputs via the manufacturer-specific feature `0xF4` with I2C source address
+`0x50`. When an LG (`GSM`) monitor advertises feature `0xF4`, the extension
+uses `0xF4` automatically — via `i2ctransfer` (`i2c-tools`) when available, or
+`ddcutil --i2c-source-addr=0x50` on `ddcutil` 2.x — and falls back to `0x60`
+otherwise. Brightness and contrast are unaffected either way.

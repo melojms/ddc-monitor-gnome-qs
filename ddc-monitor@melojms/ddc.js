@@ -18,7 +18,21 @@ export const Vcp = {
   BRIGHTNESS: 0x10,
   CONTRAST: 0x12,
   INPUT: 0x60,
+  LG_INPUT: 0xf4,
 };
+
+// Many LG monitors advertise VCP 0x60 (and let you read it) but ignore writes
+// to it, switching inputs only via private VCP 0xF4 with I2C source address
+// 0x50 and these manufacturer values.
+const LG_INPUT_CODES = new Map([
+  [0x11, 0x90], // HDMI-1
+  [0x12, 0x91], // HDMI-2
+  [0x0f, 0xd0], // DisplayPort-1
+  [0x10, 0xd1], // DisplayPort-2 / USB-C
+]);
+
+const DDC_I2C_ADDR = 0x37;
+const LG_SOURCE_ADDR = 0x50;
 
 export class DdcError extends Error {}
 
@@ -27,6 +41,11 @@ const hex = (code) => code.toString(16).padStart(2, "0");
 export class Ddc {
   constructor() {
     this._binary = GLib.find_program_in_path("ddcutil");
+    this._i2ctransfer =
+      GLib.find_program_in_path("i2ctransfer") ??
+      (GLib.file_test("/usr/sbin/i2ctransfer", GLib.FileTest.IS_EXECUTABLE)
+        ? "/usr/sbin/i2ctransfer"
+        : null);
     this._cancellable = new Gio.Cancellable();
     this._queue = [];
     this._running = false;
@@ -51,15 +70,19 @@ export class Ddc {
 
   _run(args, key = null) {
     if (!this._binary) return Promise.reject(new DdcError("ddcutil not found"));
+    return this._enqueue([this._binary, ...args], key);
+  }
+
+  _enqueue(argv, key = null) {
     if (this.destroyed) return Promise.reject(new DdcError("cancelled"));
 
     return new Promise((resolve, reject) => {
       const queued = key && this._queue.find((job) => job.key === key);
       if (queued) {
-        queued.args = args;
+        queued.argv = argv;
         queued.waiters.push({ resolve, reject });
       } else {
-        this._queue.push({ args, key, waiters: [{ resolve, reject }] });
+        this._queue.push({ argv, key, waiters: [{ resolve, reject }] });
       }
       this._pump();
     });
@@ -72,7 +95,7 @@ export class Ddc {
     while (this._queue.length && !this.destroyed) {
       const job = this._queue.shift();
       try {
-        const stdout = await this._spawn(job.args);
+        const stdout = await this._spawn(job.argv);
         job.waiters.forEach(({ resolve }) => resolve(stdout));
       } catch (error) {
         job.waiters.forEach(({ reject }) => reject(error));
@@ -82,9 +105,9 @@ export class Ddc {
     this._running = false;
   }
 
-  async _spawn(args) {
+  async _spawn(argv) {
     const proc = Gio.Subprocess.new(
-      [this._binary, ...args],
+      argv,
       Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
     );
 
@@ -103,7 +126,7 @@ export class Ddc {
     if (!proc.get_successful()) {
       const detail = (stderr || stdout || "").trim();
       throw new DdcError(
-        `ddcutil ${args.join(" ")}: ${detail || `exit ${proc.get_exit_status()}`}`
+        `${argv.join(" ")}: ${detail || `exit ${proc.get_exit_status()}`}`
       );
     }
     return stdout ?? "";
@@ -132,6 +155,7 @@ export class Ddc {
       displays.push({
         bus: Number(bus),
         connector: connector ?? `i2c-${bus}`,
+        mfg: mfg.trim(),
         model: model.trim() || mfg.trim() || connector || `Monitor on i2c-${bus}`,
         serial: serial.trim(),
       });
@@ -165,6 +189,7 @@ export class Ddc {
       brightness: features.has(Vcp.BRIGHTNESS),
       contrast: features.has(Vcp.CONTRAST),
       inputs: features.has(Vcp.INPUT) ? inputs : [],
+      lgInput: features.has(Vcp.LG_INPUT),
     };
   }
 
@@ -206,5 +231,41 @@ export class Ddc {
       ["--bus", `${bus}`, "setvcp", hex(code), `${value}`],
       `set:${bus}:${code}`
     );
+  }
+
+  async setInput(bus, code, { lgPrivate = false } = {}) {
+    const lgCode = lgPrivate ? LG_INPUT_CODES.get(code) : undefined;
+    if (lgCode !== undefined) {
+      const key = `set:${bus}:${Vcp.INPUT}`;
+      try {
+        if (this._i2ctransfer) {
+          // DDC/CI Set VCP Feature packet with LG's 0x50 source address.
+          const payload = [LG_SOURCE_ADDR, 0x84, 0x03, Vcp.LG_INPUT, 0x00, lgCode];
+          const checksum = payload.reduce((acc, b) => acc ^ b, DDC_I2C_ADDR << 1);
+          const bytes = [...payload, checksum].map((b) => `0x${hex(b)}`);
+          return await this._enqueue(
+            [this._i2ctransfer, "-y", `${bus}`, `w${bytes.length}@0x${hex(DDC_I2C_ADDR)}`, ...bytes],
+            key
+          );
+        }
+        return await this._run(
+          [
+            "--bus",
+            `${bus}`,
+            "--i2c-source-addr=0x50",
+            "--noverify",
+            "setvcp",
+            hex(Vcp.LG_INPUT),
+            `0x${hex(lgCode)}`,
+          ],
+          key
+        );
+      } catch (error) {
+        if (error instanceof DdcError && error.message === "cancelled")
+          throw error;
+        // Fall through to standard VCP 0x60 if the LG private write fails.
+      }
+    }
+    return this.set(bus, Vcp.INPUT, code);
   }
 }
